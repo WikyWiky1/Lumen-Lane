@@ -86,7 +86,7 @@ button:focus-visible{outline:2px solid #b9c4ff;outline-offset:3px}
 @keyframes ban{0%{opacity:0;transform:translate(-50%,-50%) scale(.7)}12%{opacity:1;transform:translate(-50%,-50%) scale(1.05)}
   75%{opacity:1}100%{opacity:0;transform:translate(-50%,-70%) scale(1)}}
 </style>
-<div id="hint" class="pill">Hold to charge · slide to aim · release to roll</div>
+<div id="hint" class="pill">Touch the ball, then flick it up the lane</div>
 <div id="pops"></div>
 
 <style>
@@ -132,7 +132,7 @@ h1{margin:0 0 2px;font-size:48px;line-height:1.05;font-weight:600;letter-spacing
       <button class="mode" data-mode="timed"><b>60 Second Rush</b><span>Roll as many as you can</span><em>best<strong id="best-timed">–</strong></em></button>
       <button class="mode" data-mode="endless"><b>Endless</b><span>No limits, just roll</span><em>rolled<strong id="best-endless">–</strong></em></button>
     </div>
-    <p class="how">Hold anywhere to charge: the arrow swings blue → red → blue.<br>Slide left or right to aim. Let go to roll.<br>Max red flies off the machine.</p>
+    <p class="how">Touch and hold the ball, then flick it up the lane.<br>It rolls exactly where you flick it.<br>Faster flick, harder roll. Too hard flies off the machine,<br>too soft rolls back for a free re-roll.</p>
     <div class="row"><button class="btn" id="muteBtn">Sound on</button></div>
   </div>
 </div>
@@ -157,7 +157,7 @@ h1{margin:0 0 2px;font-size:48px;line-height:1.05;font-weight:600;letter-spacing
 
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.min.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
 <script type="module">
-const {  createWorld, MACHINE: M, BALL_R, LANE_INCLINE, powerToSpeed  } = (() => {
+const {  createWorld, MACHINE: M, BALL_R, LANE_INCLINE, powerToSpeed, flickToSpeed  } = (() => {
 // ───────────────────────────────────────────────────────────────
 // Lumen Lane physics — sphere vs. exact signed-distance machine.
 // Everything is in "lane space": the lane is flat at y=0 and runs
@@ -309,7 +309,7 @@ function createWorld() {
   function spawn() {
     const b = {
       id: nextId++, p: [0, BALL_R, 0], v: [0, 0, 0], w: [0, 0, 0], q: [0, 0, 0, 1],
-      state: 'held', age: 0, contact: 0, rollSpeed: 0, flagged: false, launchedAt: 0,
+      state: 'held', age: 0, contact: 0, rollSpeed: 0, flagged: false, launchedAt: 0, minZ: 0, still: 0,
     };
     balls.push(b);
     return b;
@@ -321,7 +321,7 @@ function createWorld() {
     // rolling without slipping: ω = (n × v) / r, n = +y
     b.w = [dz * speed / BALL_R, 0, -dx * speed / BALL_R];
     b.state = 'live';
-    b.age = 0;
+    b.age = 0; b.minZ = b.p[2]; b.still = 0;
   }
 
   function contact(b, c) {
@@ -438,7 +438,13 @@ function createWorld() {
       const qw = q[3] - h * (wx * q[0] + wy * q[1] + wz * q[2]);
       const ql = Math.hypot(qx, qy, qz, qw);
       b.q = [qx / ql, qy / ql, qz / ql, qw / ql];
-      b.rollSpeed = b.contact ? Math.hypot(...b.v) : 0;
+      const spd = Math.hypot(...b.v);
+      b.rollSpeed = b.contact ? spd : 0;
+      if (b.p[2] < b.minZ) b.minZ = b.p[2];
+      b.reachedTarget = b.minZ < ZL;
+      // resting somewhere it can't score (wall tops, corners): collect it
+      b.still = spd < 0.04 ? b.still + frameDt : 0;
+      if (b.still > 1.0 && !b.flagged) { b.state = 'gone'; events.push({ type: 'gutter', ball: b }); continue; }
       const r = classify(b);
       if (!r) continue;
       if (r.kind === 'out') { b.flagged = true; events.push({ type: 'out', ball: b }); continue; }
@@ -448,7 +454,7 @@ function createWorld() {
     }
     // Stuck safety: a ball that has barely moved for ages is collected
     for (const b of balls) {
-      if (b.state === 'live' && b.age > 14) { b.state = 'gone'; events.push({ type: 'gutter', ball: b }); }
+      if (b.state === 'live' && b.age > 25) { b.state = 'gone'; events.push({ type: 'gutter', ball: b }); }
     }
   }
 
@@ -458,11 +464,17 @@ function createWorld() {
 }
 
 // Power (0‥1) → launch speed. The top sliver is the "too hard" zone.
+// Flick speed in screen-heights per second → launch speed (m/s).
+// Soft curve: gentle flicks stay controllable, a real snap still flies off.
+function flickToSpeed(s) {
+  return 7.2 * (1 - Math.exp(-s / 4.3));
+}
+
 function powerToSpeed(p) {
   return +(ENV.S0 ?? 2.3) + p * +(ENV.S1 ?? 2.9);
 }
 
-return { createWorld, MACHINE, BALL_R, LANE_INCLINE, powerToSpeed };
+return { createWorld, MACHINE, BALL_R, LANE_INCLINE, powerToSpeed, flickToSpeed };
 })();
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
@@ -482,7 +494,7 @@ const store = {
 // ═════════════════════════ Renderer / scene ═════════════════════════
 const canvas = $('gl');
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2.5));
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.shadowMap.enabled = true;
@@ -510,7 +522,7 @@ scene.add(hemi);
 const key = new THREE.DirectionalLight(0xfff1e0, 1.0);
 key.position.set(0.9, 3.2, 1.4);
 key.castShadow = true;
-key.shadow.mapSize.set(1024, 1024);
+key.shadow.mapSize.set(2048, 2048);
 key.shadow.camera.left = -0.9; key.shadow.camera.right = 0.9;
 key.shadow.camera.top = 1.2; key.shadow.camera.bottom = -2.6;
 key.shadow.camera.near = 0.5; key.shadow.camera.far = 7;
@@ -594,6 +606,9 @@ function ledMaterial(len, hue, intensity = 2.2, pitch = 0.012) {
         float s = vUv.x * uLen;
         float led = floor(s / uPitch), f = fract(s / uPitch);
         float dotm = 0.45 + 0.55 * smoothstep(0.0, 0.3, f) * smoothstep(1.0, 0.7, f);
+        // when LEDs shrink below a few pixels, blend them into a smooth strip (no shimmer)
+        float px = fwidth(s / uPitch);
+        dotm = mix(dotm, 0.8, smoothstep(0.12, 0.45, px));
         float h = fract(uHue + led * uPitch * 0.32 - uTime * 0.03);
         vec3 col = hsv(vec3(h, 0.62, 1.0));
         float breathe = 0.82 + 0.18 * sin(uTime * 0.9 + led * 0.07);
@@ -691,7 +706,7 @@ const holeColors = { 10: '#9fd8ff', 20: '#9ff0d0', 30: '#ffe3a8', 40: '#ffb8d9',
     M.RINGS.forEach((r, i) => { g.fillStyle = zc[i]; g.beginPath(); g.arc(X(r.cu), Y(r.cv), r.R * S, 0, 7); g.fill(); });
     g.fillStyle = '#1b2148'; g.fillRect(0, Y(M.SLOT.v1 + 0.004), w, h);
     const img = g.getImageData(0, 0, w, h);
-    for (let i = 0; i < img.data.length; i += 4) { const n = (rnd() - 0.5) * 14; img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
+    for (let i = 0; i < img.data.length; i += 4) { const n = (rnd() - 0.5) * 5; img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
     g.putImageData(img, 0, 0);
   });
   for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + HW) / W2, (pos.getY(i) - M.V_MIN) / H2);
@@ -873,6 +888,9 @@ let ringFill = null;
 const guide = new THREE.Mesh(new THREE.PlaneGeometry(0.004, 1), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.1, depthWrite: false }));
 guide.rotation.x = -Math.PI / 2; arrow.add(guide);
 arrow.visible = false;
+const grabRingMat = new THREE.MeshBasicMaterial({ color: 0xc8b6ff, transparent: true, opacity: 0, depthWrite: false, toneMapped: false });
+const grabRing = new THREE.Mesh(new THREE.RingGeometry(BALL_R * 1.3, BALL_R * 1.65, 48), grabRingMat);
+grabRing.rotation.x = -Math.PI / 2; machine.add(grabRing);
 
 function powerColor(p, out) {
   // blue (soft) → cyan → green → yellow → red (hard)
@@ -935,8 +953,14 @@ function updateParticles(dt) {
 const audio = (() => {
   let ctx = null, master, verb, rollGain, rollFilter, humOsc, humGain, muted = store.get('muted', false);
   function init() {
-    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+    // iOS: treat as media playback so the ring/silent switch doesn't mute the game (iOS 17+)
+    try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
+    if (ctx) { if (ctx.state !== 'running') ctx.resume().catch(() => {}); return; }
     try { ctx = new (window.AudioContext || window.webkitAudioContext)(); } catch { return; }
+    try { // unlock with a silent blip inside the gesture
+      const b = ctx.createBuffer(1, 1, 22050), src = ctx.createBufferSource(); src.buffer = b; src.connect(ctx.destination); src.start(0);
+    } catch {}
+    ctx.resume().catch(() => {});
     master = ctx.createGain(); master.gain.value = muted ? 0 : 0.8; master.connect(ctx.destination);
     // soft reverb
     verb = ctx.createConvolver();
@@ -1016,10 +1040,12 @@ const audio = (() => {
     ui() { tone(880, 0.12, 0.06, 'sine', 0.6); },
   };
 })();
+for (const ev of ['touchend', 'click', 'pointerup', 'keydown']) addEventListener(ev, () => audio.init(), { capture: true, passive: true });
 const buzz = (p) => { try { navigator.vibrate && navigator.vibrate(p); } catch {} };
 
 // ═════════════════════════ Post-processing ═════════════════════════
-const composer = new EffectComposer(renderer);
+// multisampled target: post-processing would otherwise lose anti-aliasing (the grainy edges)
+const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 }));
 composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.75, 0.45, 1.0);
 composer.addPass(bloom);
@@ -1114,11 +1140,11 @@ function refreshBests() {
   $('best-endless').textContent = store.get('rolled.endless', 0) || '–';
 }
 
-function launchHeld() {
+function launchHeld(speed, dir) {
   if (!held) return;
   const b = held; held = null; holding = false;
-  world.launch(b, powerToSpeed(power), aim);
-  audio.launch(power); audio.hum(-1); buzz(12);
+  world.launch(b, speed, dir);
+  audio.launch(Math.min(1, speed / 6)); buzz(12);
   game.rolled++;
   if (mode === 'endless') store.set('rolled.endless', store.get('rolled.endless', 0) + 1);
   if (mode === 'classic') { game.balls--; renderDots(); }
@@ -1184,6 +1210,16 @@ function handleEvents() {
     }
     // gutter / short / gone
     if (v) v.fade = { t: 0 };
+    if (e.type === 'short' && !e.ball.reachedTarget && !e.ball.flagged) {
+      if (play) {
+        if (mode === 'classic') {
+          game.balls++; game.rolled--; renderDots();
+          if (!held && nextSpawnAt === Infinity) nextSpawnAt = clock + 0.25;
+        }
+        audio.ui(); popAt(toWorld(...e.ball.p), 'free roll', 'zero');
+      }
+      continue;
+    }
     if (play && !e.ball.flagged) {
       game.breakdown[0] = (game.breakdown[0] || 0) + 1;
       audio.zero();
@@ -1192,48 +1228,82 @@ function handleEvents() {
   }
 }
 
-// ═════════════════════════ Input ═════════════════════════
+// ═════════════════════════ Input: touch, hold, flick ═════════════════════════
+// The ball follows your finger inside a small "hand zone" at the foul line.
+// On release, the last ~70 ms of finger motion becomes the roll: direction is
+// mapped from screen space onto the lane (so the angle is exactly what you
+// flicked), and speed comes from how fast your finger was moving.
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const HAND = { x0: -HW + BALL_R + 0.012, x1: HW - BALL_R - 0.012, z0: -0.12, z1: 0.3 };
+const projCam = new THREE.PerspectiveCamera();
+let grab = null, activePointer = null;
+function screenToLane(p) {
+  // project from the camera's home pose so the mapping stays steady while it eases
+  projCam.copy(camera); projCam.position.copy(camHome.pos); projCam.lookAt(camHome.look); projCam.updateMatrixWorld();
+  const sp = (x, y, z) => { const v = toWorld(x, y, z).project(projCam); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; };
+  const h = 0.02, s0 = sp(p[0], p[1], p[2]), sx = sp(p[0] + h, p[1], p[2]), sf = sp(p[0], p[1], p[2] - h);
+  const a = (sx[0] - s0[0]) / h, c = (sx[1] - s0[1]) / h, b = (sf[0] - s0[0]) / h, d = (sf[1] - s0[1]) / h;
+  const det = a * d - b * c || 1;
+  return [d / det, -b / det, -c / det, a / det]; // [dx, dForward] = inv · [dScreenX, dScreenY]
+}
 function down(x, y) {
   audio.init();
-  if (state !== 'play' || !held || holding) return;
+  if (state !== 'play' || !held || grab) return;
   const v = visuals.get(held.id);
   if (v && v.pop < 0.6) return;
-  holding = true; holdT = 0; pX = x; pY = y; aimStart = aim;
+  grab = { px: x, py: y, bx: held.p[0], bz: held.p[2], inv: screenToLane(held.p), samples: [{ t: performance.now(), x, y }] };
+  holding = true; buzz(6);
 }
 function move(x, y) {
-  if (!holding) return;
-  aim = Math.max(-0.16, Math.min(0.16, aimStart + (x - pX) / innerWidth * 0.36));
-  arrowCancel = (y - pY) > innerHeight * 0.22;
+  if (!grab || !held) return;
+  const t = performance.now();
+  grab.samples.push({ t, x, y });
+  while (grab.samples.length > 3 && t - grab.samples[0].t > 200) grab.samples.shift();
+  const [i0, i1, i2, i3] = grab.inv, sx = x - grab.px, sy = y - grab.py;
+  held.p[0] = clamp(grab.bx + i0 * sx + i1 * sy, HAND.x0, HAND.x1);
+  held.p[2] = clamp(grab.bz - (i2 * sx + i3 * sy), HAND.z0, HAND.z1);
 }
 function up() {
-  if (!holding) return;
-  if (arrowCancel) { holding = false; arrowCancel = false; audio.hum(-1); return; }
-  launchHeld();
+  if (!grab) return;
+  const g = grab; grab = null; holding = false;
+  if (!held) return;
+  const S = g.samples, last = S[S.length - 1];
+  // finger sat still before letting go → no throw, the ball just stays in hand
+  if (S.length < 2 || performance.now() - last.t > 110) return;
+  let i = S.length - 1;
+  while (i > 0 && last.t - S[i - 1].t <= 100) i--;
+  if (i === S.length - 1) i--;
+  const first = S[i];
+  const span = Math.max(0.008, (last.t - first.t) / 1000);
+  const vx = (last.x - first.x) / span, vy = (last.y - first.y) / span;
+  const [i0, i1, i2, i3] = g.inv;
+  const lx = i0 * vx + i1 * vy;          // sideways on the lane
+  const forward = i2 * vx + i3 * vy;     // up the lane (finger moving up the screen)
+  const speedH = Math.hypot(vx, vy) / innerHeight;
+  if (forward <= 0 || speedH < 0.55) return;
+  launchHeld(flickToSpeed(speedH), clamp(Math.atan2(lx, forward), -0.75, 0.75));
 }
-let arrowCancel = false, activePointer = null;
-canvas.addEventListener('pointerdown', (e) => { if (activePointer !== null) return; activePointer = e.pointerId; canvas.setPointerCapture(e.pointerId); down(e.clientX, e.clientY); });
-canvas.addEventListener('pointermove', (e) => { if (e.pointerId === activePointer) move(e.clientX, e.clientY); });
-const release = (e) => { if (e.pointerId !== activePointer) return; activePointer = null; up(); };
-canvas.addEventListener('pointerup', release);
-canvas.addEventListener('pointercancel', (e) => { if (e.pointerId === activePointer) { activePointer = null; holding = false; audio.hum(-1); } });
+function dropGrab() { grab = null; holding = false; activePointer = null; }
+canvas.addEventListener('pointerdown', (e) => {
+  if (!e.isPrimary) return;
+  activePointer = e.pointerId; down(e.clientX, e.clientY);
+});
+addEventListener('pointermove', (e) => { if (e.pointerId === activePointer) move(e.clientX, e.clientY); });
+addEventListener('pointerup', (e) => { if (e.pointerId !== activePointer) return; activePointer = null; up(); });
+addEventListener('pointercancel', (e) => { if (e.pointerId === activePointer) dropGrab(); });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('gesturestart', (e) => e.preventDefault());
-// keyboard: hold Space, arrows to aim
-const keys = {};
-addEventListener('keydown', (e) => {
-  if (e.repeat) return; keys[e.code] = true;
-  if (e.code === 'Space') { e.preventDefault(); down(innerWidth / 2, innerHeight / 2); }
-  if (e.code === 'Escape' && state === 'play') pauseGame();
-});
-addEventListener('keyup', (e) => { keys[e.code] = false; if (e.code === 'Space') up(); });
+addEventListener('keydown', (e) => { if (e.code === 'Escape' && state === 'play') pauseGame(); });
 
 // ═════════════════════════ UI wiring ═════════════════════════
 document.querySelectorAll('.mode').forEach((b) => b.addEventListener('click', () => { audio.init(); audio.ui(); startGame(b.dataset.mode); }));
 $('againBtn').onclick = () => { audio.ui(); startGame(mode); };
 $('menuBtn').onclick = () => { audio.ui(); toMenu(); };
-function pauseGame() { if (state !== 'play') return; state = 'paused'; holding = false; audio.hum(-1); show('pause', true); }
+function pauseGame() { dropGrab(); if (state !== 'play') return; state = 'paused'; audio.hum(-1); show('pause', true); }
 $('pauseBtn').onclick = () => { audio.init(); pauseGame(); };
-$('resumeBtn').onclick = () => { show('pause', false); state = 'play'; };
+function resume() { dropGrab(); show('pause', false); if (state === 'paused') state = 'play'; audio.init(); }
+$('resumeBtn').onclick = resume;
+$('pause').addEventListener('click', (e) => { if (e.target === $('pause')) resume(); }); // tap outside the card to resume
 $('quitBtn').onclick = () => { show('pause', false); toMenu(); };
 function setMuteLabels() { for (const id of ['muteBtn', 'muteBtn2']) $(id).textContent = audio.muted ? 'Sound off' : 'Sound on'; }
 $('muteBtn').onclick = $('muteBtn2').onclick = () => { audio.init(); audio.toggle(); setMuteLabels(); };
@@ -1242,7 +1312,9 @@ function toMenu() {
   state = 'menu'; clearBalls(); show('res', false); show('menu', true);
   $('hud').classList.remove('on'); $('hint').classList.remove('on'); refreshBests();
 }
-document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) pauseGame(); else { dropGrab(); audio.init(); } });
+addEventListener('pagehide', pauseGame);
+addEventListener('pageshow', () => { dropGrab(); layout(); });
 refreshBests();
 
 // ═════════════════════════ Attract mode (menu demo rolls) ═════════════════════════
@@ -1262,7 +1334,11 @@ const tmpQ = new THREE.Quaternion();
 let last = performance.now();
 
 function frame(nowMs) {
-  const dt = Math.min(0.05, (nowMs - last) / 1000); last = nowMs; clock += dt;
+  requestAnimationFrame(frame);
+  try { tick(nowMs); } catch (err) { console.error(err); }
+}
+function tick(nowMs) {
+  const dt = Math.min(0.05, Math.max(0, (nowMs - last) / 1000)); last = nowMs; clock += dt;
 
   if (state === 'play' || state === 'menu' || state === 'results') {
     if (state === 'menu' || state === 'results') demo();
@@ -1273,15 +1349,12 @@ function frame(nowMs) {
   // play-state logic
   if (state === 'play') {
     if (!held && clock >= nextSpawnAt) { spawnHeld(); nextSpawnAt = Infinity; }
-    if (keys.ArrowLeft) aim = Math.max(-0.16, aim - 0.12 * dt);
-    if (keys.ArrowRight) aim = Math.min(0.16, aim + 0.12 * dt);
-    if (holding) { holdT += dt; power = tri(holdT); audio.hum(power); }
     if (mode === 'timed' && game.started && game.time > 0) {
       game.time = Math.max(0, game.time - dt);
       const s = Math.ceil(game.time);
       $('timer').textContent = s; $('timer').classList.toggle('low', game.time < 10);
       if (game.time <= 0) {
-        if (held) { const v = visuals.get(held.id); if (v) v.fade = { t: 0 }; world.remove(held); held = null; holding = false; audio.hum(-1); }
+        if (held) { const v = visuals.get(held.id); if (v) v.fade = { t: 0 }; held.state = 'gone'; held = null; dropGrab(); }
         banner("Time!", '#ffe3a8');
       }
     }
@@ -1305,7 +1378,7 @@ function frame(nowMs) {
     if (v.pop < 1) { v.pop = Math.min(1, v.pop + dt * 4); }
     let s = v.pop < 1 ? 1 + Math.sin(v.pop * Math.PI) * 0.25 - (1 - ease(v.pop)) : 1;
     if (b.state === 'held') {
-      v.mesh.position.set(b.p[0], b.p[1] + Math.sin(clock * 3) * 0.002, b.p[2]);
+      v.mesh.position.set(b.p[0], b.p[1] + (holding ? 0.004 : Math.sin(clock * 3) * 0.002), b.p[2]);
       v.mesh.rotation.y += dt * 0.4;
     } else if (v.sink) {
       v.sink.t += dt;
@@ -1325,11 +1398,12 @@ function frame(nowMs) {
     v.mesh.scale.setScalar(Math.max(0.001, s));
   }
 
-  // arrow
-  const showArrow = state === 'play' && held;
-  arrowAlpha += ((showArrow ? (holding ? 1 : 0.35) : 0) - arrowAlpha) * Math.min(1, dt * 10);
-  if (held) updateArrow(held, aim, holding ? power : 0, arrowCancel ? arrowAlpha * 0.25 : arrowAlpha);
-  else updateArrow({ p: [0, 0, 0] }, aim, 0, 0);
+  // grab ring: breathes to invite a touch, glows while held
+  const ringWant = state === 'play' && held ? (holding ? 0.9 : 0.25 + 0.15 * Math.sin(clock * 3)) : 0;
+  arrowAlpha += (ringWant - arrowAlpha) * Math.min(1, dt * 12);
+  grabRing.visible = !!held && arrowAlpha > 0.01;
+  if (held) { grabRing.position.set(held.p[0], 0.0012, held.p[2]); grabRing.scale.setScalar(holding ? 1.15 : 1); }
+  grabRingMat.opacity = arrowAlpha;
 
   // rolling sound
   let roll = 0, rs = 0;
@@ -1356,8 +1430,8 @@ function frame(nowMs) {
 
   // camera
   let far = 0;
-  for (const b of world.balls) if (b.state === 'live' && !b.flagged) far = Math.max(far, Math.min(1, Math.max(0, (-b.p[2] - 1.2) / 1.0)));
-  const wantFollow = state === 'play' || state === 'ending' ? far * 0.45 : 0;
+  for (const b of world.balls) if (b.state === 'live' && !b.flagged && b.age < 7 && b.still < 0.3) far = Math.max(far, Math.min(1, Math.max(0, (-b.p[2] - 1.2) / 1.0)));
+  const wantFollow = (state === 'play' || state === 'ending') && !holding ? far * 0.45 : 0;
   follow += (wantFollow - follow) * Math.min(1, dt * 1.6);
   menuBlend += ((state === 'menu' ? 1 : 0) - menuBlend) * Math.min(1, dt * 2.2);
   const pos = camHome.pos.clone().lerp(camFollow.pos, follow).lerp(camMenu.pos, menuBlend);
@@ -1366,7 +1440,6 @@ function frame(nowMs) {
   camera.position.copy(pos); camera.lookAt(look);
 
   composer.render();
-  requestAnimationFrame(frame);
 }
 
 requestAnimationFrame((t) => { last = t; frame(t); });
