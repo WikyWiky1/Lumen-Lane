@@ -5,11 +5,10 @@ A calm, glowing roll-ball arcade game for your phone. Roll it up the lane, hop t
 **Play:** https://wikywiky1.github.io/Lumen-Lane/
 
 ## How to play
-- **Hold** anywhere to charge. The arrow swings blue (soft) → red (hard) → blue.
-- **Slide** left or right while holding to aim.
-- **Let go** to roll. Drag down before letting go to cancel.
-- Desktop: click and hold, or hold **Space** and aim with the **arrow keys**.
-- Max red flies off the machine.
+- **Touch and hold** the ball. It follows your finger near the foul line.
+- **Flick** it up the lane. It rolls exactly where you flick it, and a faster flick means a harder roll.
+- Flick too hard and it flies off the machine. Too soft and it rolls back for a free re-roll.
+- Desktop: click, drag and flick with the mouse.
 
 ## Modes
 - **Classic**: 9 balls, highest score wins
